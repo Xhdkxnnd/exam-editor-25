@@ -157,7 +157,10 @@ assert "while ((count = source.read(buffer)) != -1)" in copy_method
 assert "out.getFD().sync()" in copy_method
 assert "if (!complete) destination.delete()" in copy_method
 assert copy_method.index("try (InputStream source = in;") < copy_method.index("out.flush()")
-assert copy_method.index("} \n            // This is deliberately after both resources close successfully.") < copy_method.index("complete = destination.isFile() && destination.length() > 0;"), "a close failure must leave complete false so the partial destination is deleted"
+assert "\
+            }\
+            // This is deliberately after both resources close successfully." in copy_method, "completion check must follow the resource block"
+assert copy_method.index("// This is deliberately after both resources close successfully.") < copy_method.index("complete = destination.isFile() && destination.length() > 0;"), "a close failure must leave complete false so the partial destination is deleted"
 assert "private static ArrayList<String> pendingCreatedPaths(" in pending
 assert "if (raw != null)" in pending
 assert "for (String item : selected) if (!original.contains(item)) out.add(item)" in pending
