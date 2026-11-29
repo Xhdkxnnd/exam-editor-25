@@ -139,13 +139,25 @@ assert "created.append('\\n')" in helper
 assert "selected.append('\\\\n')" not in helper
 assert "created.append('\\\\n')" not in helper
 
-copy_start = helper.index("private static String copyStream(")
+copy_uri_start = helper.index("private static String copyUri(")
+copy_file_start = helper.index("private static String copyFile(", copy_uri_start)
+copy_stream_start = helper.index("private static String copyStream(", copy_file_start)
+copy_uri_method = helper[copy_uri_start:copy_file_start]
+copy_file_method = helper[copy_file_start:copy_stream_start]
+assert "return copyStream(a, in);" in copy_uri_method
+assert "return copyStream(a, in);" in copy_file_method
+assert "finally" not in copy_uri_method and "finally" not in copy_file_method, "copyStream must own and close each input exactly once"
+
+copy_start = copy_stream_start
 copy_end = helper.index("/** Read the legacy app's EXIF", copy_start)
 copy_method = helper[copy_start:copy_end]
-assert "try (FileOutputStream out = new FileOutputStream(destination))" in copy_method
+assert "try (InputStream source = in;" in copy_method
+assert "FileOutputStream out = new FileOutputStream(destination))" in copy_method
+assert "while ((count = source.read(buffer)) != -1)" in copy_method
 assert "out.getFD().sync()" in copy_method
 assert "if (!complete) destination.delete()" in copy_method
-assert copy_method.index("try (FileOutputStream out = new FileOutputStream(destination))") < copy_method.index("out.flush()")
+assert copy_method.index("try (InputStream source = in;") < copy_method.index("out.flush()")
+assert copy_method.index("} \n            // This is deliberately after both resources close successfully.") < copy_method.index("complete = destination.isFile() && destination.length() > 0;"), "a close failure must leave complete false so the partial destination is deleted"
 assert "private static ArrayList<String> pendingCreatedPaths(" in pending
 assert "if (raw != null)" in pending
 assert "for (String item : selected) if (!original.contains(item)) out.add(item)" in pending

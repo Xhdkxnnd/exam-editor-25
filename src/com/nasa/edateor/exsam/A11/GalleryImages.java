@@ -377,12 +377,14 @@ public final class GalleryImages {
     private static String copyUri(Activity a, Uri uri) throws IOException {
         InputStream in = a.getContentResolver().openInputStream(uri);
         if (in == null) throw new IOException("Cannot open image URI");
-        try { return copyStream(a, in); } finally { in.close(); }
+        // copyStream owns the input and closes it as part of the same file transaction.
+        return copyStream(a, in);
     }
 
     private static String copyFile(Activity a, File source) throws IOException {
         InputStream in = new FileInputStream(source);
-        try { return copyStream(a, in); } finally { in.close(); }
+        // copyStream owns the input and closes it as part of the same file transaction.
+        return copyStream(a, in);
     }
 
     private static String copyStream(Activity a, InputStream in) throws IOException {
@@ -393,13 +395,16 @@ public final class GalleryImages {
         if (destination == null) throw new IOException("Invalid image destination");
         boolean complete = false;
         try {
-            try (FileOutputStream out = new FileOutputStream(destination)) {
+            // Own both streams. If either close fails, the copied file is not committed.
+            try (InputStream source = in;
+                    FileOutputStream out = new FileOutputStream(destination)) {
                 byte[] buffer = new byte[8192];
                 int count;
-                while ((count = in.read(buffer)) != -1) out.write(buffer, 0, count);
+                while ((count = source.read(buffer)) != -1) out.write(buffer, 0, count);
                 out.flush();
                 out.getFD().sync();
             }
+            // This is deliberately after both resources close successfully.
             complete = destination.isFile() && destination.length() > 0;
         } finally {
             // Also delete partial files when write, flush, fsync, or close fails.
