@@ -71,7 +71,7 @@ for token in (
     "final ArrayList<String> createdPaths",
     "private static String createdPendingKey(Activity a)",
     "pendingCreatedPaths",
-    "s.createdPaths.add(copied)",
+    "s.createdPaths.add(relative)",
     "LinearLayout preview = s.preview == null ? null : s.preview.get()",
 ):
     assert token in helper, token
@@ -139,35 +139,57 @@ assert "created.append('\\n')" in helper
 assert "selected.append('\\\\n')" not in helper
 assert "created.append('\\\\n')" not in helper
 
-copy_uri_start = helper.index("private static String copyUri(")
+reserve_start = helper.index("private static String reserveImagePath(")
+abandon_start = helper.index("private static void abandonImagePath(", reserve_start)
+reserved_start = helper.index("private static String copyReservedStream(", abandon_start)
+copy_uri_start = helper.index("private static String copyUri(", reserved_start)
 copy_file_start = helper.index("private static String copyFile(", copy_uri_start)
-copy_stream_start = helper.index("private static String copyStream(", copy_file_start)
+copy_stream_start = helper.index("private static void copyStream(", copy_file_start)
+reserve_method = helper[reserve_start:abandon_start]
+abandon_method = helper[abandon_start:reserved_start]
+reserved_method = helper[reserved_start:copy_uri_start]
 copy_uri_method = helper[copy_uri_start:copy_file_start]
 copy_file_method = helper[copy_file_start:copy_stream_start]
-assert "return copyStream(a, in);" in copy_uri_method
-assert "return copyStream(a, in);" in copy_file_method
-assert "finally" not in copy_uri_method and "finally" not in copy_file_method, "copyStream must own and close each input exactly once"
+assert reserve_method.index("s.createdPaths.add(relative)") < reserve_method.index("savePending(a, s)")
+assert "if (!savePending(a, s))" in reserve_method
+assert "s.createdPaths.remove(relative)" in reserve_method
+assert "File destination = internalFile(a, relative)" in abandon_method
+assert "destination.delete()" in abandon_method
+assert "s.createdPaths.remove(relative)" in abandon_method
+assert "savePending(a, s)" in abandon_method
+assert reserved_method.index("copyStream(a, in, relative)") < reserved_method.index("s.paths.add(relative)")
+assert reserved_method.index("s.paths.add(relative)") < reserved_method.index("savePending(a, s)")
+assert "abandonImagePath(a, s, relative)" in reserved_method
+assert copy_uri_method.index("reserveImagePath(a, s)") < copy_uri_method.index("openInputStream(uri)")
+assert "copyReservedStream(a, s, relative, in)" in copy_uri_method
+assert copy_file_method.index("reserveImagePath(a, s)") < copy_file_method.index("new FileInputStream(source)")
+assert "copyReservedStream(a, s, relative, in)" in copy_file_method
+assert "if (s.createdPaths.contains(relative)) abandonImagePath(a, s, relative)" in copy_uri_method
+assert "if (s.createdPaths.contains(relative)) abandonImagePath(a, s, relative)" in copy_file_method
 
 copy_start = copy_stream_start
 copy_end = helper.index("/** Read the legacy app's EXIF", copy_start)
 copy_method = helper[copy_start:copy_end]
-assert "try (InputStream source = in;" in copy_method
-assert "FileOutputStream out = new FileOutputStream(destination))" in copy_method
+assert "try (InputStream source = in)" in copy_method
+assert "try (FileOutputStream out = new FileOutputStream(destination))" in copy_method
 assert "while ((count = source.read(buffer)) != -1)" in copy_method
 assert "out.getFD().sync()" in copy_method
-assert "if (!complete) destination.delete()" in copy_method
-assert copy_method.index("try (InputStream source = in;") < copy_method.index("out.flush()")
+assert "if (!complete && destination != null) destination.delete()" in copy_method
+assert copy_method.index("try (InputStream source = in)") < copy_method.index("out.flush()")
 copy_lines = copy_method.splitlines()
 completion_comment_line = next(i for i, line in enumerate(copy_lines)
                               if "// This is deliberately after both resources close successfully." in line)
-assert copy_lines[completion_comment_line - 1].strip() == "}", "both resources must close before completion is recorded"
+assert copy_lines[completion_comment_line - 1].strip() == "}", "source stream must close before completion is recorded"
 assert completion_comment_line < next(i for i, line in enumerate(copy_lines)
                                       if "complete = destination.isFile() && destination.length() > 0;" in line), "completion must be recorded after resource closure"
 assert copy_method.index("// This is deliberately after both resources close successfully.") < copy_method.index("complete = destination.isFile() && destination.length() > 0;"), "a close failure must leave complete false so the partial destination is deleted"
 assert "private static ArrayList<String> pendingCreatedPaths(" in pending
 assert "if (raw != null)" in pending
 assert "for (String item : selected) if (!original.contains(item)) out.add(item)" in pending
-assert helper.count("s.createdPaths.add(copied)") == 3, "camera, multi-select and single-select imports must all be tracked"
+assert helper.count("s.createdPaths.add(relative)") == 1, "each imported image must be reserved in the pending-file list before copying"
+assert "copyFile(a, s, s.cameraFile)" in helper
+assert "copyUri(a, s, uri)" in helper
+assert "copyUri(a, s, data.getData())" in helper
 
 original_start = helper.index("private static ArrayList<String> originalPaths(")
 original_end = helper.index("private static ArrayList<String> pendingPaths(", original_start)
@@ -176,18 +198,18 @@ assert 'Object value = question(a).get("images");' in original_method
 assert 'if ("A".equals(field(a, "Tipee"))) return out;' not in original_method, "new-question recovery must recognize already committed image paths"
 
 activity_result_start = helper.index("public static void onActivityResult(")
-activity_result_end = helper.index("private static String copyUri(", activity_result_start)
+activity_result_end = helper.index("private static String reserveImagePath(", activity_result_start)
 activity_result = helper[activity_result_start:activity_result_end]
-if "private static boolean savePending(" in helper:
-    assert "if (!savePending(a, s))" in activity_result, "camera import must roll back if pending state cannot be persisted"
-    assert "ArrayList<String> importedPaths = new ArrayList<>()" in activity_result
-    assert "if (imported > 0 && !savePending(a, s))" in activity_result, "gallery imports must roll back if pending state cannot be persisted"
-    assert "s.createdPaths.remove(copied)" in activity_result
-    preview_start = helper.index("private static void renderPreview(")
-    preview_end = helper.index("public static void apply(", preview_start)
-    preview = helper[preview_start:preview_end]
-    assert "int index = s.paths.indexOf(path)" in preview
-    assert "if (!savePending(a, s)) s.paths.add(Math.min(index, s.paths.size()), path);" in preview, "failed delete-state persistence must restore the selection"
+assert "copyFile(a, s, s.cameraFile)" in activity_result, "camera imports must use the reservation-first copy path"
+assert "copyUri(a, s, uri)" in activity_result, "multi-select imports must reserve each file before copying"
+assert "copyUri(a, s, data.getData())" in activity_result, "single-image imports must reserve each file before copying"
+assert "importedPaths" not in activity_result
+assert "s.createdPaths.add(copied)" not in activity_result
+preview_start = helper.index("private static void renderPreview(")
+preview_end = helper.index("public static void apply(", preview_start)
+preview = helper[preview_start:preview_end]
+assert "int index = s.paths.indexOf(path)" in preview
+assert "if (!savePending(a, s)) s.paths.add(Math.min(index, s.paths.size()), path);" in preview, "failed delete-state persistence must restore the selection"
 
 finish_start = helper.index("public static void finishSave(")
 finish_end = helper.index("public static void discard(", finish_start)

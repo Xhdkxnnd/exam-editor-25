@@ -315,15 +315,7 @@ public final class GalleryImages {
             try {
                 if (result == Activity.RESULT_OK && s.cameraFile != null
                         && s.cameraFile.isFile() && s.cameraFile.length() > 0) {
-                    String copied = copyFile(a, s.cameraFile);
-                    s.createdPaths.add(copied);
-                    s.paths.add(copied);
-                    if (!savePending(a, s)) {
-                        s.paths.remove(copied);
-                        s.createdPaths.remove(copied);
-                        File imported = internalFile(a, copied);
-                        if (imported != null) imported.delete();
-                    }
+                    copyFile(a, s, s.cameraFile);
                     renderPreview(a, s);
                 } else if (result == Activity.RESULT_OK) {
                     Toast.makeText(a, "لم تُنتج الكاميرا صورة صالحة", Toast.LENGTH_LONG).show();
@@ -337,81 +329,116 @@ public final class GalleryImages {
         }
         if (result != Activity.RESULT_OK || data == null) return;
         int imported = 0, failed = 0;
-        ArrayList<String> importedPaths = new ArrayList<>();
         if (data.getClipData() != null) {
             for (int n = 0; n < data.getClipData().getItemCount(); n++) {
                 Uri uri = data.getClipData().getItemAt(n).getUri();
                 if (uri == null) continue;
                 try {
-                    String copied = copyUri(a, uri);
-                    s.createdPaths.add(copied);
-                    s.paths.add(copied);
-                    importedPaths.add(copied);
+                    copyUri(a, s, uri);
                     imported++;
                 } catch (Exception e) { failed++; }
             }
         } else if (data.getData() != null) {
             try {
-                String copied = copyUri(a, data.getData());
-                s.createdPaths.add(copied);
-                s.paths.add(copied);
-                importedPaths.add(copied);
+                copyUri(a, s, data.getData());
                 imported++;
             } catch (Exception e) { failed++; }
-        }
-        if (imported > 0 && !savePending(a, s)) {
-            for (String copied : importedPaths) {
-                s.paths.remove(copied);
-                s.createdPaths.remove(copied);
-                File importedFile = internalFile(a, copied);
-                if (importedFile != null) importedFile.delete();
-            }
-            failed += imported;
-            imported = 0;
         }
         renderPreview(a, s);
         if (imported > 0) Toast.makeText(a, "تمت إضافة " + imported + " صورة", Toast.LENGTH_SHORT).show();
         if (failed > 0) Toast.makeText(a, "تعذر استيراد " + failed + " صورة", Toast.LENGTH_LONG).show();
     }
 
-    private static String copyUri(Activity a, Uri uri) throws IOException {
-        InputStream in = a.getContentResolver().openInputStream(uri);
-        if (in == null) throw new IOException("Cannot open image URI");
-        // copyStream owns the input and closes it as part of the same file transaction.
-        return copyStream(a, in);
-    }
-
-    private static String copyFile(Activity a, File source) throws IOException {
-        InputStream in = new FileInputStream(source);
-        // copyStream owns the input and closes it as part of the same file transaction.
-        return copyStream(a, in);
-    }
-
-    private static String copyStream(Activity a, InputStream in) throws IOException {
+    /**
+     * Persist ownership of a destination before creating it. If Android kills the process
+     * during the copy, discard/finishSave can still find and remove the incomplete file.
+     */
+    private static String reserveImagePath(Activity a, State s) throws IOException {
         File dir = new File(a.getFilesDir(), "question_images");
         if (!dir.exists() && !dir.mkdirs()) throw new IOException("Cannot create image directory");
         String relative = "question_images/" + UUID.randomUUID() + ".img";
+        s.createdPaths.add(relative);
+        if (!savePending(a, s)) {
+            s.createdPaths.remove(relative);
+            throw new IOException("Cannot persist pending image reservation");
+        }
+        return relative;
+    }
+
+    /** Remove a failed or incomplete import while keeping any stale persisted reservation harmless. */
+    private static void abandonImagePath(Activity a, State s, String relative) {
+        s.paths.remove(relative);
         File destination = internalFile(a, relative);
-        if (destination == null) throw new IOException("Invalid image destination");
+        if (destination != null) destination.delete();
+        s.createdPaths.remove(relative);
+        // If this write fails, the old reservation may remain in preferences, but no file remains.
+        savePending(a, s);
+    }
+
+    private static String copyReservedStream(Activity a, State s, String relative, InputStream in)
+            throws IOException {
+        try {
+            copyStream(a, in, relative);
+            s.paths.add(relative);
+            if (!savePending(a, s)) throw new IOException("Cannot persist selected image path");
+            return relative;
+        } catch (Exception e) {
+            abandonImagePath(a, s, relative);
+            if (e instanceof IOException) throw (IOException) e;
+            throw new IOException("Image import failed", e);
+        }
+    }
+
+    private static String copyUri(Activity a, State s, Uri uri) throws IOException {
+        String relative = reserveImagePath(a, s);
+        try {
+            InputStream in = a.getContentResolver().openInputStream(uri);
+            if (in == null) throw new IOException("Cannot open image URI");
+            return copyReservedStream(a, s, relative, in);
+        } catch (Exception e) {
+            if (s.createdPaths.contains(relative)) abandonImagePath(a, s, relative);
+            if (e instanceof IOException) throw (IOException) e;
+            throw new IOException("Cannot import image URI", e);
+        }
+    }
+
+    private static String copyFile(Activity a, State s, File source) throws IOException {
+        String relative = reserveImagePath(a, s);
+        try {
+            InputStream in = new FileInputStream(source);
+            return copyReservedStream(a, s, relative, in);
+        } catch (Exception e) {
+            if (s.createdPaths.contains(relative)) abandonImagePath(a, s, relative);
+            if (e instanceof IOException) throw (IOException) e;
+            throw new IOException("Cannot import camera image", e);
+        }
+    }
+
+    private static void copyStream(Activity a, InputStream in, String relative) throws IOException {
+        File destination = internalFile(a, relative);
         boolean complete = false;
         try {
-            // Own both streams. If either close fails, the copied file is not committed.
-            try (InputStream source = in;
-                    FileOutputStream out = new FileOutputStream(destination)) {
-                byte[] buffer = new byte[8192];
-                int count;
-                while ((count = source.read(buffer)) != -1) out.write(buffer, 0, count);
-                out.flush();
-                out.getFD().sync();
+            // Close the source even if destination validation or directory creation fails.
+            try (InputStream source = in) {
+                if (destination == null) throw new IOException("Invalid image destination");
+                File dir = destination.getParentFile();
+                if (dir == null || (!dir.exists() && !dir.mkdirs()))
+                    throw new IOException("Cannot create image directory");
+                try (FileOutputStream out = new FileOutputStream(destination)) {
+                    byte[] buffer = new byte[8192];
+                    int count;
+                    while ((count = source.read(buffer)) != -1) out.write(buffer, 0, count);
+                    out.flush();
+                    out.getFD().sync();
+                }
             }
             // This is deliberately after both resources close successfully.
             complete = destination.isFile() && destination.length() > 0;
         } finally {
             // Also delete partial files when write, flush, fsync, or close fails.
-            if (!complete) destination.delete();
+            if (!complete && destination != null) destination.delete();
         }
         if (!complete) throw new IOException("Empty image");
-        return relative;
     }
 
     /** Read the legacy app's EXIF rotation helper without adding a new runtime dependency. */
