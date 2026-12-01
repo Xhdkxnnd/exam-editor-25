@@ -88,6 +88,9 @@ assert "inRow == 2" in render, "question images should flow into two-column rows
 assert "if (imageRow != null && inRow == 1)" in render, "a lone image in the last row must use full width"
 assert "params.width = ViewGroup.LayoutParams.MATCH_PARENT" in render
 assert "params.weight = 0f" in render
+assert "lp.setMargins(0, dp(a, 2), 0, dp(a, 2));" in render, "image columns must touch horizontally"
+assert "lp.setMargins(dp(a, 2), dp(a, 2), dp(a, 2), dp(a, 2));" not in render
+assert "dp(a, 12)" in render, "keep the small answer-space gap below the image block"
 assert 'if (!(value instanceof List<?>)) return; // Old questions without images are unchanged.' in render
 assert "root.addView(grid" in render
 assert "while(root.getChildCount()>1)" not in helper

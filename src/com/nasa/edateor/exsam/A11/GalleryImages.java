@@ -635,7 +635,7 @@ public final class GalleryImages {
             image.setScaleType(ImageView.ScaleType.FIT_CENTER);
             image.setImageBitmap(bitmap);
             LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, dp(a, 132), 1f);
-            lp.setMargins(dp(a, 2), dp(a, 2), dp(a, 2), dp(a, 2));
+            lp.setMargins(0, dp(a, 2), 0, dp(a, 2));
             imageRow.addView(image, lp);
             inRow++;
             rendered++;
